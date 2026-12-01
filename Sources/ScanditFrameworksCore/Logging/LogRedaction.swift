@@ -59,15 +59,19 @@ enum LogRedaction {
     static func redactFields(message: String, fields: [String: Any?]?) -> [String: Any?]? {
         guard var out = fields, out.keys.contains("args") else { return fields }
         let args: Any? = out["args"] ?? nil
-        let result: Any? = isRedactedArgMethod(message) ? redactEveryValue(args) : args.map(redactValue)
+        let method = message.split(separator: ".", omittingEmptySubsequences: false).last ?? ""
+        let bare = String(method.drop(while: { $0 == "$" }))
+        let result: Any?
+        if redactedArgMethods.contains(bare) {
+            result = redactEveryValue(args)
+        } else if ["createContextFromJson", "updateContextFromJson"].contains(bare), let dict = args as? [String: Any?]
+        {
+            result = redactDictionary(dict, isContext: true)
+        } else {
+            result = args.map(redactValue)
+        }
         out["args"] = .some(result)
         return out
-    }
-
-    private static func isRedactedArgMethod(_ message: String) -> Bool {
-        let method = message.split(separator: ".", omittingEmptySubsequences: false).last.map(String.init) ?? message
-        let bare = String(method.drop(while: { $0 == "$" }))
-        return redactedArgMethods.contains(bare)
     }
 
     private static func redactEveryValue(_ args: Any?) -> Any {
@@ -85,24 +89,29 @@ enum LogRedaction {
         return value
     }
 
-    private static func redactDictionary(_ dict: [String: Any?]) -> [String: Any] {
+    private static func redactDictionary(_ dict: [String: Any?], isContext: Bool = false) -> [String: Any] {
         var out: [String: Any] = [:]
         for (key, value) in dict {
-            out[key] = redactedKeySet.contains(key) ? redacted : (value.map(redactValue) ?? NSNull())
+            if isContext, key == "contextJson", let string = value as? String {
+                out[key] = redactString(string, isContext: true)
+            } else {
+                out[key] = redactedKeySet.contains(key) ? redacted : (value.map(redactValue) ?? NSNull())
+            }
         }
         return out
     }
 
-    private static func redactString(_ value: String) -> String {
+    private static func redactString(_ value: String, isContext: Bool = false) -> String {
         let length = value.utf16.count
         if length > maxArgChars { return "[omitted: \(length) chars]" }
+        let fallback = isContext ? "[omitted: \(length) chars]" : value
         let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let first = trimmed.first, first == "{" || first == "[" else { return value }
+        guard let first = trimmed.first, first == "{" || first == "[" else { return fallback }
         guard
             let parsed = try? JSONSerialization.jsonObject(with: Data(trimmed.utf8)),
             let data = try? JSONSerialization.data(withJSONObject: redactValue(parsed)),
             let text = String(data: data, encoding: .utf8)
-        else { return value }
+        else { return fallback }
         return text
     }
 }

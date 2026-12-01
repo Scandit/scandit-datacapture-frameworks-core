@@ -52,6 +52,8 @@ public enum ScanditFrameworksCoreError: Error, CustomNSError {
             return "The data capture view is nil."
         case .nilDataCaptureContext:
             return "The data capture context is nil."
+        case .deserializationError(nil, nil):
+            return "Unable to deserialize the data capture context."
         case .deserializationError(let error, let json):
             var message: String
             if let error = error {
@@ -134,6 +136,16 @@ open class CoreModule: BaseFrameworkModule {
         CoreDefaults.shared.toDynamicEncodable()
     }
 
+    static func rejectContextDeserialization(
+        _ cause: Error,
+        result: FrameworksResult,
+        logError: (String, Error) -> Void = Log.error(_:error:)
+    ) {
+        let error = ScanditFrameworksCoreError.deserializationError(error: nil, json: nil)
+        logError("Context failure (\(type(of: cause))):", error)
+        result.reject(error: error)
+    }
+
     public func createContextFromJson(contextJson: String, result: FrameworksResult) {
         do {
             self.contextLock.wait()
@@ -152,9 +164,7 @@ open class CoreModule: BaseFrameworkModule {
 
             result.success()
         } catch {
-            Log.error("Error occurred: \n")
-            Log.error(error)
-            result.reject(error: ScanditFrameworksCoreError.deserializationError(error: error, json: nil))
+            Self.rejectContextDeserialization(error, result: result)
         }
     }
 
@@ -170,10 +180,12 @@ open class CoreModule: BaseFrameworkModule {
             )
 
             result.success(result: nil)
-        } catch {
-            Log.error("Error occurred: \n")
+        } catch ScanditFrameworksCoreError.nilDataCaptureContext {
+            let error = ScanditFrameworksCoreError.nilDataCaptureContext
             Log.error(error)
             result.reject(error: ScanditFrameworksCoreError.deserializationError(error: error, json: nil))
+        } catch {
+            Self.rejectContextDeserialization(error, result: result)
         }
     }
 

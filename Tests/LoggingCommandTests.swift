@@ -169,6 +169,70 @@ final class LoggingCommandTests: XCTestCase {
         XCTAssertEqual(record.error?.message, "bad thing")
     }
 
+    func testCreatingWithoutRequiredFieldsRejectsWithContextDiagnostic() {
+        let caller = FakeFrameworksResult()
+        let module = CoreModule.create(emitter: RecordingEmitter())
+
+        module.createContextFromJson(contextJson: "{}", result: caller)
+
+        XCTAssertEqual(caller.rejectCode, "SDCFrameworksErrorDomain")
+        XCTAssertEqual(caller.rejectMessage, "Unable to deserialize the data capture context.")
+    }
+
+    func testUpdatingAfterDisposalPreservesTheMissingContextDiagnostic() {
+        let module = CoreModule.create(emitter: RecordingEmitter())
+        module.disposeContext(result: FakeFrameworksResult())
+        let caller = FakeFrameworksResult()
+
+        module.updateContextFromJson(contextJson: "{}", result: caller)
+
+        XCTAssertEqual(caller.rejectCode, ScanditFrameworksCoreError.errorDomain)
+        XCTAssertEqual(
+            caller.rejectMessage,
+            "An internal deserialization error happened:\nThe data capture context is nil."
+        )
+    }
+
+    func testContextRejectionsOmitMalformedInputAcrossLogOutputs() throws {
+        let logger = ScanditLogger.shared
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        logger.setLogDirectory(directory)
+        defer {
+            logger.setLogDirectory(nil)
+            try? FileManager.default.removeItem(at: directory)
+        }
+        let marker = "sample-marker"
+        let message = "Unable to deserialize the data capture context."
+        for name in ["createContextFromJson", "updateContextFromJson"] {
+            for input in [marker, "{\"licenseKey\":\"\(marker)"] {
+                let method = FakeMethodCall(method: name, args: ["contextJson": input])
+                let caller = FakeFrameworksResult()
+                let cause = NSError(domain: "test", code: 1, userInfo: [NSLocalizedDescriptionKey: marker])
+                let delegate = BlockCommand { CoreModule.rejectContextDeserialization(cause, result: $0) }
+                LoggingCommand(delegate: delegate, source: "core", method: method).execute(result: caller)
+
+                let record = try XCTUnwrap(logger.getRecentLogs().last)
+                XCTAssertEqual(caller.rejectMessage, message)
+                XCTAssertEqual(caller.rejectCode, ScanditFrameworksCoreError.errorDomain)
+                XCTAssertEqual(record.error?.message, message)
+                let args = record.fields?["args"] as? [String: Any]
+                XCTAssertEqual(args?["contextJson"] as? String, "[omitted: \(input.count) chars]")
+                let line = logger.platformLogLine(record)
+                XCTAssertTrue(line.contains(message))
+                XCTAssertFalse(line.contains(marker))
+            }
+        }
+        let read = expectation(description: "saved context diagnostics")
+        logger.readLogFiles { contents in
+            XCTAssertEqual(contents.split(separator: "\n").count, 4)
+            XCTAssertTrue(contents.contains(message))
+            XCTAssertTrue(contents.contains("[omitted:"))
+            XCTAssertFalse(contents.contains(marker))
+            read.fulfill()
+        }
+        wait(for: [read], timeout: 2)
+    }
+
     func testRejectWithANilMessageRecordsAnEmptyStringNotNil() {
         let delegate = BlockCommand { result in result.reject(code: "MyError", message: nil, details: nil) }
         let sut = LoggingCommand(delegate: delegate, source: "src", method: FakeMethodCall(method: "m"))
